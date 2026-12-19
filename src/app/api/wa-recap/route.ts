@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { calculateSummary, filterTransaksi } from "@/lib/calculations";
+import {
+  calculateCategoryBreakdown,
+  calculateSummary,
+  filterTransaksi,
+} from "@/lib/calculations";
 import { getDashboardData } from "@/lib/sheets";
 import { formatRecapWAMessage, sendWAGroup } from "@/lib/wa";
 
@@ -26,6 +30,7 @@ export async function POST(req: NextRequest) {
     const data = await getDashboardData();
     const filtered = filterTransaksi(data.transaksi, month, "Semua");
     const summary = calculateSummary(filtered);
+    const breakdown = calculateCategoryBreakdown(filtered);
 
     const message = formatRecapWAMessage({
       monthLabel: formatMonthLabel(month),
@@ -34,6 +39,7 @@ export async function POST(req: NextRequest) {
       selisih: summary.selisih,
       sisaCash: data.cashBalance,
       jumlahTransaksi: filtered.length,
+      posTerbesar: breakdown[0] ?? null,
     });
 
     const wa = await sendWAGroup(message);

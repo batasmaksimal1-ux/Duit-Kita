@@ -12,6 +12,18 @@ import {
 import { formatIDR, parseIDR } from "@/lib/idr";
 import type { ScanResult, Sumber, TipeTransaksi } from "@/types/finance";
 
+const KATEGORI_OPTIONS = [
+  "Sembako/Dapur",
+  "Anak",
+  "Rumah Tangga",
+  "Jajan/Makan",
+  "Transport",
+  "Tagihan",
+  "Lainnya",
+  "Gaji",
+  "Tarik Tunai",
+];
+
 interface ScanReceiptCardProps {
   onSave: (payload: {
     tanggal: string;
@@ -153,7 +165,7 @@ export function ScanReceiptCard({ onSave }: ScanReceiptCardProps) {
               <Sparkles className="h-3.5 w-3.5 text-amber-500" />
             </span>
             <span className="text-[11px] text-emerald-700/80">
-              Deteksi otomatis nominal, admin, tanggal & Tarik Tunai ATM
+              Deteksi otomatis struk belanja, transfer & Tarik Tunai ATM
             </span>
           </>
         )}
@@ -191,9 +203,16 @@ export function ScanReceiptCard({ onSave }: ScanReceiptCardProps) {
                 className="h-14 w-14 shrink-0 rounded-lg object-cover ring-1 ring-slate-200"
               />
               <div className="min-w-0 text-[11px] text-slate-600">
-                <p className="font-semibold text-slate-800">
-                  Foto berhasil dibaca
-                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="font-semibold text-slate-800">
+                    Foto berhasil dibaca
+                  </p>
+                  {draft.metode_bayar && draft.tipe !== "Tarik Tunai ATM" && (
+                    <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                      Metode: {draft.metode_bayar}
+                    </span>
+                  )}
+                </div>
                 <p className="truncate">
                   {draft.tipe === "Tarik Tunai ATM"
                     ? "Menambah saldo cash & dikecualikan dari pengeluaran."
@@ -212,16 +231,41 @@ export function ScanReceiptCard({ onSave }: ScanReceiptCardProps) {
                 value={draft.tipe}
                 onChange={(e) => {
                   const tipe = e.target.value as TipeTransaksi;
+                  const nextSumber: Sumber =
+                    tipe === "Tarik Tunai ATM" || tipe === "Pemasukan"
+                      ? "Bank"
+                      : draft.sumber;
+                  const nextKategori =
+                    tipe === "Tarik Tunai ATM"
+                      ? "Tarik Tunai"
+                      : tipe === "Pemasukan"
+                        ? !draft.kategori ||
+                          draft.kategori === "Lainnya" ||
+                          draft.kategori === "Tarik Tunai"
+                          ? "Gaji"
+                          : draft.kategori
+                        : draft.kategori === "Tarik Tunai" ||
+                            draft.kategori === "Gaji"
+                          ? "Lainnya"
+                          : draft.kategori;
+                  const nextKeterangan =
+                    tipe === "Pemasukan"
+                      ? draft.keterangan.trim() || "Gaji ke Rekening Istri"
+                      : draft.keterangan === "Gaji ke Rekening Istri"
+                        ? ""
+                        : draft.keterangan;
                   setDraft({
                     ...draft,
                     tipe,
-                    sumber: tipe === "Tarik Tunai ATM" ? "Bank" : draft.sumber,
+                    sumber: nextSumber,
+                    kategori: nextKategori,
+                    keterangan: nextKeterangan,
                   });
                 }}
                 className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none"
               >
                 <option value="Pengeluaran">Pengeluaran</option>
-                <option value="Pemasukan">Pemasukan</option>
+                <option value="Pemasukan">Pemasukan (Gaji ke Rekening Istri)</option>
                 <option value="Tarik Tunai ATM">Tarik Tunai ATM</option>
               </select>
             </div>
@@ -297,12 +341,18 @@ export function ScanReceiptCard({ onSave }: ScanReceiptCardProps) {
               </label>
               <input
                 type="text"
+                list="scan-kategori-options"
                 value={draft.kategori}
                 onChange={(e) =>
                   setDraft({ ...draft, kategori: e.target.value })
                 }
                 className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-emerald-500 focus:outline-none"
               />
+              <datalist id="scan-kategori-options">
+                {KATEGORI_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt} />
+                ))}
+              </datalist>
             </div>
           </div>
 

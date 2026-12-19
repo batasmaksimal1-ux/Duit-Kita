@@ -58,6 +58,11 @@ export function formatRecapWAMessage(params: {
   selisih: number;
   sisaCash: number;
   jumlahTransaksi: number;
+  posTerbesar?: {
+    kategori: string;
+    total: number;
+    persentase: number;
+  } | null;
 }): string {
   const {
     monthLabel,
@@ -66,12 +71,17 @@ export function formatRecapWAMessage(params: {
     selisih,
     sisaCash,
     jumlahTransaksi,
+    posTerbesar,
   } = params;
+  const posLine = posTerbesar
+    ? `Pos Belanja Terbesar: ${posTerbesar.kategori} (Rp${formatIDR(posTerbesar.total)} / ${posTerbesar.persentase}%)`
+    : "Pos Belanja Terbesar: -";
   return [
     `*Rekap Keuangan Keluarga (${monthLabel})*`,
     `Pemasukan: Rp${formatIDR(totalPemasukan)}`,
     `Pengeluaran: Rp${formatIDR(totalPengeluaran)}`,
     `Selisih: Rp${formatIDR(selisih)}`,
+    posLine,
     `Sisa Cash: Rp${formatIDR(sisaCash)}`,
     `Total Catatan: ${jumlahTransaksi} transaksi`,
   ].join("\n");

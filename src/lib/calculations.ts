@@ -37,6 +37,38 @@ export function calculateSummary(transaksi: Transaksi[]) {
   };
 }
 
+export interface CategoryBreakdownItem {
+  kategori: string;
+  total: number;
+  persentase: number;
+}
+
+export function calculateCategoryBreakdown(
+  transaksi: Transaksi[]
+): CategoryBreakdownItem[] {
+  const totals = new Map<string, number>();
+  let grandTotal = 0;
+
+  for (const item of transaksi) {
+    if (item.tipe !== "Pengeluaran") continue;
+    const amount = item.nominal + item.biaya_admin;
+    if (amount <= 0) continue;
+    const key = item.kategori.trim() || "Lainnya";
+    totals.set(key, (totals.get(key) ?? 0) + amount);
+    grandTotal += amount;
+  }
+
+  if (grandTotal <= 0) return [];
+
+  return Array.from(totals.entries())
+    .map(([kategori, total]) => ({
+      kategori,
+      total,
+      persentase: Math.round((total / grandTotal) * 1000) / 10,
+    }))
+    .sort((a, b) => b.total - a.total || a.kategori.localeCompare(b.kategori));
+}
+
 export function filterTransaksi(
   transaksi: Transaksi[],
   month: string, // YYYY-MM or "all"

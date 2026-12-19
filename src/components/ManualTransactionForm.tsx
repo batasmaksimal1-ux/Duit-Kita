@@ -5,6 +5,18 @@ import { CheckCircle2, PlusCircle } from "lucide-react";
 import { formatIDR, parseIDR } from "@/lib/idr";
 import type { Sumber, TipeTransaksi } from "@/types/finance";
 
+const KATEGORI_OPTIONS = [
+  "Sembako/Dapur",
+  "Anak",
+  "Rumah Tangga",
+  "Jajan/Makan",
+  "Transport",
+  "Tagihan",
+  "Lainnya",
+  "Gaji",
+  "Tarik Tunai",
+];
+
 interface ManualTransactionFormProps {
   defaultDate: string;
   onSubmit: (payload: {
@@ -80,14 +92,31 @@ export function ManualTransactionForm({
               if (next === "Tarik Tunai ATM") {
                 setSumber("Bank");
                 setKategori("Tarik Tunai");
-              } else if (next === "Pemasukan" && kategori === "Belanja") {
-                setKategori("Gaji");
+                if (keterangan === "Gaji ke Rekening Istri") setKeterangan("");
+              } else if (next === "Pemasukan") {
+                setSumber("Bank");
+                if (
+                  !kategori ||
+                  kategori === "Belanja" ||
+                  kategori === "Sembako/Dapur" ||
+                  kategori === "Tarik Tunai"
+                ) {
+                  setKategori("Gaji");
+                }
+                if (!keterangan.trim()) {
+                  setKeterangan("Gaji ke Rekening Istri");
+                }
+              } else {
+                if (kategori === "Gaji" || kategori === "Tarik Tunai") {
+                  setKategori("Belanja");
+                }
+                if (keterangan === "Gaji ke Rekening Istri") setKeterangan("");
               }
             }}
             className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:bg-white focus:outline-none"
           >
             <option value="Pengeluaran">Pengeluaran</option>
-            <option value="Pemasukan">Pemasukan</option>
+            <option value="Pemasukan">Pemasukan (Gaji ke Rekening Istri)</option>
             <option value="Tarik Tunai ATM">Tarik Tunai ATM</option>
           </select>
         </div>
@@ -167,11 +196,17 @@ export function ManualTransactionForm({
           </label>
           <input
             type="text"
+            list="manual-kategori-options"
             value={kategori}
             onChange={(e) => setKategori(e.target.value)}
             placeholder="Tagihan, Gaji, dll"
             className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-800 focus:border-emerald-500 focus:bg-white focus:outline-none"
           />
+          <datalist id="manual-kategori-options">
+            {KATEGORI_OPTIONS.map((opt) => (
+              <option key={opt} value={opt} />
+            ))}
+          </datalist>
         </div>
       </div>
 

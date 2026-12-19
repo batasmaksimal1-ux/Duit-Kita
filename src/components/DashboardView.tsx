@@ -5,12 +5,17 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Award,
   Calendar,
   ReceiptText,
   Send,
   Sparkles,
 } from "lucide-react";
-import { calculateSummary, filterTransaksi } from "@/lib/calculations";
+import {
+  calculateCategoryBreakdown,
+  calculateSummary,
+  filterTransaksi,
+} from "@/lib/calculations";
 import { formatIDR, formatRp } from "@/lib/idr";
 import type { Transaksi } from "@/types/finance";
 
@@ -80,6 +85,13 @@ export function DashboardView({
     () => calculateSummary(monthFiltered),
     [monthFiltered]
   );
+
+  const categoryBreakdown = useMemo(
+    () => calculateCategoryBreakdown(monthFiltered),
+    [monthFiltered]
+  );
+
+  const topCategory = categoryBreakdown[0] ?? null;
 
   const listFiltered = useMemo(
     () => filterTransaksi(transaksi, month, sumber),
@@ -207,6 +219,88 @@ export function DashboardView({
           <Send className="h-3.5 w-3.5" />
           {sendingRecap ? "Mengirim rekap..." : "Kirim Rekap Bulan Ini ke WA"}
         </button>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-slate-900">
+            Pos Belanja Terbesar
+          </h2>
+          {categoryBreakdown.length > 0 && (
+            <span className="text-[11px] font-medium text-slate-400">
+              {categoryBreakdown.length} kategori
+            </span>
+          )}
+        </div>
+
+        {!topCategory ? (
+          <p className="rounded-xl bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+            Belum ada pengeluaran pada periode ini.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <div className="rounded-2xl bg-amber-50/90 p-3.5 ring-1 ring-amber-200/80">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
+                <Award className="h-3.5 w-3.5 text-amber-600" />
+                Pengeluaran Tertinggi
+              </div>
+              <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                <p className="truncate text-sm font-extrabold text-slate-900">
+                  {topCategory.kategori}
+                </p>
+                <span className="tabular-nums shrink-0 rounded-full bg-amber-200/80 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+                  {topCategory.persentase}%
+                </span>
+              </div>
+              <p className="tabular-nums mt-0.5 text-base font-extrabold text-amber-950">
+                Rp {formatIDR(topCategory.total)}
+              </p>
+              <p className="mt-0.5 text-[11px] text-amber-800/80">
+                {topCategory.persentase}% dari total pengeluaran{" "}
+                {month === "all" ? "periode ini" : "bulan ini"}
+              </p>
+            </div>
+
+            <ul className="space-y-2.5">
+              {categoryBreakdown.map((item, idx) => (
+                <li key={item.kategori} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                          idx === 0
+                            ? "bg-amber-100 text-amber-900"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                      <span className="truncate font-semibold text-slate-800">
+                        {item.kategori}
+                      </span>
+                    </div>
+                    <div className="tabular-nums flex shrink-0 items-baseline gap-1.5">
+                      <span className="font-bold text-slate-900">
+                        Rp {formatIDR(item.total)}
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-400">
+                        {item.persentase}%
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className={`h-full rounded-full ${
+                        idx === 0 ? "bg-amber-500" : "bg-emerald-500"
+                      }`}
+                      style={{ width: `${Math.min(100, item.persentase)}%` }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs">

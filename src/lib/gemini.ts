@@ -1,11 +1,26 @@
 import { parseIDR } from "@/lib/idr";
-import type { ScanResult, Sumber, TipeTransaksi } from "@/types/finance";
+import type {
+  MetodeBayar,
+  ScanResult,
+  Sumber,
+  TipeTransaksi,
+} from "@/types/finance";
 
 const VALID_TIPE: TipeTransaksi[] = [
   "Pengeluaran",
   "Pemasukan",
   "Tarik Tunai ATM",
 ];
+
+const BELANJA_KATEGORI = [
+  "Sembako/Dapur",
+  "Anak",
+  "Rumah Tangga",
+  "Jajan/Makan",
+  "Transport",
+  "Tagihan",
+  "Lainnya",
+] as const;
 
 function todayJakarta(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -17,18 +32,22 @@ function normalizeDate(raw: unknown): string {
   if (typeof raw !== "string") return todayJakarta();
   const trimmed = raw.trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-  const dmy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  const dmy = trimmed.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
   if (dmy) {
     const [, d, m, y] = dmy;
-    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+    const year = y.length === 2 ? `20${y}` : y;
+    return `${year}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
   }
   return todayJakarta();
 }
 
-function normalizeTipe(raw: unknown): TipeTransaksi {
+function normalizeTipe(raw: unknown, jenisStruk?: unknown): TipeTransaksi {
+  const combined = `${typeof raw === "string" ? raw : ""} ${typeof jenisStruk === "string" ? jenisStruk : ""}`.toLowerCase();
+  if (combined.includes("tarik") || combined.includes("atm")) {
+    return "Tarik Tunai ATM";
+  }
   if (typeof raw === "string") {
-    const low = raw.toLowerCase();
-    if (low.includes("tarik") || low.includes("atm")) return "Tarik Tunai ATM";
+    const low = raw.trim().toLowerCase();
     if (low.includes("masuk") || low.includes("terima") || low.includes("kredit")) {
       return "Pemasukan";
     }
@@ -38,31 +57,118 @@ function normalizeTipe(raw: unknown): TipeTransaksi {
   return "Pengeluaran";
 }
 
-function inferSumber(raw: unknown, tipe: TipeTransaksi): Sumber {
+function normalizeMetodeBayar(
+  rawMetode: unknown,
+  rawSumber: unknown,
+  tipe: TipeTransaksi
+): MetodeBayar | undefined {
+  if (tipe === "Tarik Tunai ATM") return undefined;
+  const text = `${typeof rawMetode === "string" ? rawMetode : ""} ${typeof rawSumber === "string" ? rawSumber : ""}`.toLowerCase();
+  if (text.includes("qris") || /\bqr\b/.test(text)) return "QRIS";
+  if (text.includes("cash") || text.includes("tunai")) return "Cash";
+  if (text.trim()) return "Transfer";
+  return undefined;
+}
+
+function inferSumber(
+  raw: unknown,
+  tipe: TipeTransaksi,
+  metodeBayar?: MetodeBayar
+): Sumber {
   if (tipe === "Tarik Tunai ATM") return "Bank";
-  if (typeof raw === "string" && raw.toLowerCase().includes("cash")) {
+  if (metodeBayar === "Cash") return "Cash";
+  if (metodeBayar === "QRIS" || metodeBayar === "Transfer") return "Bank";
+  if (
+    typeof raw === "string" &&
+    (raw.toLowerCase().includes("cash") || raw.toLowerCase().includes("tunai"))
+  ) {
     return "Cash";
   }
   return "Bank";
 }
 
+function normalizeKategori(raw: unknown, tipe: TipeTransaksi): string {
+  if (tipe === "Tarik Tunai ATM") return "Tarik Tunai";
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (tipe === "Pemasukan") return text || "Gaji";
+  if (!text) return "Lainnya";
+
+  const low = text.toLowerCase();
+  const exact = BELANJA_KATEGORI.find((k) => k.toLowerCase() === low);
+  if (exact) return exact;
+
+  if (/(sembako|dapur|beras|sayur|lauk|pasar|supermarket|minimarket|grocer|belanja)/.test(low)) {
+    return "Sembako/Dapur";
+  }
+  if (/(anak|bayi|popok|diaper|pampers|susu|sekolah|mainan)/.test(low)) {
+    return "Anak";
+  }
+  if (/(rumah|tangga|sabun|deterjen|kebersihan|perabot|galon|gas)/.test(low)) {
+    return "Rumah Tangga";
+  }
+  if (/(jajan|makan|minum|kopi|cafe|resto|warung|snack|food)/.test(low)) {
+    return "Jajan/Makan";
+  }
+  if (/(transport|bensin|bbm|pertamina|parkir|tol|ojek|grab|gojek|kereta|bus)/.test(low)) {
+    return "Transport";
+  }
+  if (/(tagihan|listrik|pln|air|pdam|internet|wifi|pulsa|paket data|bpjs|cicilan|sewa)/.test(low)) {
+    return "Tagihan";
+  }
+  return "Lainnya";
+}
+
+function buildKeterangan(
+  rawMerchant: unknown,
+  rawKeterangan: unknown,
+  metodeBayar?: MetodeBayar
+): string {
+  const merchant = typeof rawMerchant === "string" ? rawMerchant.trim() : "";
+  const ket = typeof rawKeterangan === "string" ? rawKeterangan.trim() : "";
+
+  let result = ket;
+  if (merchant && !ket) {
+    result = merchant;
+  } else if (merchant && !ket.toLowerCase().includes(merchant.toLowerCase())) {
+    result = `${merchant} - ${ket}`;
+  }
+
+  if (metodeBayar === "QRIS" && !result.toLowerCase().includes("qris")) {
+    result = result ? `${result} (QRIS)` : "Pembayaran QRIS";
+  }
+  return result;
+}
+
 function buildOcrPrompt(): string {
-  return `Ekstrak data dari gambar bukti transfer bank, struk belanja, atau struk tarik tunai ATM Indonesia.
+  return `Ekstrak data dari gambar struk Indonesia. Kenali 3 tipe struk berikut:
+1. Struk Belanja (minimarket, supermarket, warung, restoran, atau struk/invoice belanja online):
+   - Set "jenis_struk" = "Belanja", "tipe" = "Pengeluaran".
+   - Ekstrak tanggal transaksi, nama toko/merchant ("merchant"), dan total akhir/grand total yang dibayar ("nominal", bukan subtotal/uang tunai/kembalian).
+   - Deteksi "metode_bayar": "Cash" (jika TUNAI/CASH tanpa QRIS/Debit/Transfer), "QRIS" (jika QRIS/QR), atau "Transfer" (jika Transfer/Debit/Kartu/VA/E-Wallet).
+   - Set "sumber" = "Cash" jika metode_bayar = "Cash", selain itu "Bank".
+   - Pilih 1 "kategori" terdekat dari: "Sembako/Dapur", "Anak", "Rumah Tangga", "Jajan/Makan", "Transport", "Tagihan", "Lainnya" berdasarkan isi belanja/merchant.
+2. Struk Transfer Bank / E-Wallet:
+   - Set "jenis_struk" = "Transfer", "sumber" = "Bank", "metode_bayar" = "Transfer".
+   - Jika transfer masuk/dana masuk/gaji: set "tipe" = "Pemasukan" dan "kategori" = "Gaji" (jika gaji) atau "Lainnya".
+   - Jika transfer keluar: set "tipe" = "Pengeluaran", pisahkan nominal utama dan "biaya_admin", pilih "kategori" terdekat dari: "Sembako/Dapur", "Anak", "Rumah Tangga", "Jajan/Makan", "Transport", "Tagihan", "Lainnya".
+3. Struk Tarik Tunai ATM:
+   - Set "jenis_struk" = "Tarik Tunai ATM", "tipe" = "Tarik Tunai ATM", "sumber" = "Bank", "kategori" = "Tarik Tunai".
+   - Ekstrak nominal penarikan dan biaya_admin (0 jika tidak ada).
+
 Kembalikan HANYA JSON valid (tanpa markdown atau teks tambahan) dengan struktur persis berikut:
 {
+  "jenis_struk": "Belanja" | "Transfer" | "Tarik Tunai ATM",
   "tipe": "Pengeluaran" | "Pemasukan" | "Tarik Tunai ATM",
   "sumber": "Bank" | "Cash",
-  "nominal": "string/angka nominal utama tanpa mata uang atau sesuai struk",
+  "metode_bayar": "Cash" | "Transfer" | "QRIS",
+  "merchant": "nama toko/merchant/bank/pihak tujuan",
+  "nominal": "string/angka grand total atau nominal utama tanpa mata uang",
   "biaya_admin": "string/angka biaya admin (0 jika tidak ada)",
   "tanggal": "YYYY-MM-DD",
-  "kategori": "satu kategori singkat, misal: Makan, Belanja, Tagihan, Transport, Gaji, Transfer, Tarik Tunai, Kesehatan, Lainnya",
-  "keterangan": "ringkasan singkat merchant/tujuan transfer/berita"
+  "kategori": "Sembako/Dapur" | "Anak" | "Rumah Tangga" | "Jajan/Makan" | "Transport" | "Tagihan" | "Tarik Tunai" | "Gaji" | "Lainnya",
+  "keterangan": "ringkasan singkat nama toko/merchant atau tujuan transfer"
 }
-Aturan penting:
-- Jika bukti adalah tarik tunai di ATM, set tipe = "Tarik Tunai ATM", sumber = "Bank", kategori = "Tarik Tunai".
-- Jika bukti transfer masuk/dana masuk, set tipe = "Pemasukan".
-- Jika struk kasir tunai (ada tulisan TUNAI/CASH tanpa QRIS/Debit/Transfer), set sumber = "Cash", selain itu "Bank".
-- Tanggal default jika tidak terbaca jelas: ${todayJakarta()}.`;
+Tanggal default jika tidak terbaca jelas: ${todayJakarta()}.`;
 }
 
 function extractJsonObject(rawText: string): Record<string, unknown> {
@@ -83,22 +189,26 @@ function extractJsonObject(rawText: string): Record<string, unknown> {
 
 function parseScanResult(rawText: string): ScanResult {
   const parsed = extractJsonObject(rawText);
-  const tipe = normalizeTipe(parsed.tipe);
+  const tipe = normalizeTipe(parsed.tipe, parsed.jenis_struk);
+  const metodeBayar = normalizeMetodeBayar(
+    parsed.metode_bayar,
+    parsed.sumber,
+    tipe
+  );
 
   return {
     tipe,
-    sumber: inferSumber(parsed.sumber, tipe),
+    sumber: inferSumber(parsed.sumber, tipe, metodeBayar),
+    ...(metodeBayar ? { metode_bayar: metodeBayar } : {}),
     nominal: parseIDR(parsed.nominal),
     biaya_admin: parseIDR(parsed.biaya_admin),
     tanggal: normalizeDate(parsed.tanggal),
-    kategori:
-      typeof parsed.kategori === "string" && parsed.kategori.trim()
-        ? parsed.kategori.trim()
-        : tipe === "Tarik Tunai ATM"
-          ? "Tarik Tunai"
-          : "Lainnya",
-    keterangan:
-      typeof parsed.keterangan === "string" ? parsed.keterangan.trim() : "",
+    kategori: normalizeKategori(parsed.kategori, tipe),
+    keterangan: buildKeterangan(
+      parsed.merchant,
+      parsed.keterangan,
+      metodeBayar
+    ),
   };
 }
 

@@ -1,5 +1,7 @@
 export type Sumber = "Bank" | "Cash";
 
+export type MetodeBayar = "Cash" | "Transfer" | "QRIS";
+
 export type TipeTransaksi = "Pengeluaran" | "Pemasukan" | "Tarik Tunai ATM";
 
 export type InputSource = "AI" | "Manual";
@@ -20,6 +22,7 @@ export interface Transaksi {
 export interface ScanResult {
   tipe: TipeTransaksi;
   sumber: Sumber;
+  metode_bayar?: MetodeBayar;
   nominal: number;
   biaya_admin: number;
   tanggal: string;
