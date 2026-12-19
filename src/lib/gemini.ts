@@ -216,6 +216,11 @@ const BUSY_STATUSES = new Set([429, 503]);
 const RETRY_DELAY_MS = 1500;
 const BUSY_ERROR_MESSAGE =
   "Server AI gratis sedang penuh. Silakan tunggu 15–30 detik lalu klik Scan lagi.";
+const FALLBACK_ERROR_MESSAGE =
+  "Gagal membaca struk saat ini. Silakan coba Scan lagi beberapa saat.";
+const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
+const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+const DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b";
 const FALLBACK_OPENROUTER_MODELS = [
   "openrouter/free",
   "qwen/qwen2.5-vl-72b-instruct:free",
@@ -247,7 +252,9 @@ function getOpenRouterModels(): string[] {
   return Array.from(new Set(list));
 }
 
-async function callOpenRouterVision(
+async function callOpenAICompatibleVision(
+  endpoint: string,
+  providerName: string,
   apiKey: string,
   model: string,
   base64Data: string,
@@ -256,7 +263,7 @@ async function callOpenRouterVision(
 ): Promise<string> {
   const imageUrl = `data:${mimeType || "image/jpeg"};base64,${base64Data}`;
 
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  const res = await fetch(endpoint, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -282,7 +289,7 @@ async function callOpenRouterVision(
       res.status,
       BUSY_STATUSES.has(res.status)
         ? BUSY_ERROR_MESSAGE
-        : `OpenRouter API error (${res.status})`
+        : `${providerName} API error (${res.status})`
     );
   }
 
@@ -300,9 +307,42 @@ async function callOpenRouterVision(
       : "";
 
   if (!rawText.trim()) {
-    throw new Error("Respon OpenRouter kosong");
+    throw new Error(`Respon ${providerName} kosong`);
   }
   return rawText;
+}
+
+async function callGroqVision(
+  apiKey: string,
+  base64Data: string,
+  mimeType: string,
+  prompt: string
+): Promise<string> {
+  const model = (process.env.GROQ_MODEL ?? "").trim() || DEFAULT_GROQ_MODEL;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await callOpenAICompatibleVision(
+        GROQ_ENDPOINT,
+        "Groq",
+        apiKey,
+        model,
+        base64Data,
+        mimeType,
+        prompt
+      );
+    } catch (err) {
+      lastError = err;
+      if (isBusyError(err) && attempt === 0) {
+        await sleep(RETRY_DELAY_MS);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(FALLBACK_ERROR_MESSAGE);
 }
 
 async function callOpenRouterWithFallback(
@@ -321,7 +361,9 @@ async function callOpenRouterWithFallback(
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        return await callOpenRouterVision(
+        return await callOpenAICompatibleVision(
+          OPENROUTER_ENDPOINT,
+          "OpenRouter",
           apiKey,
           model,
           base64Data,
@@ -353,7 +395,7 @@ async function callOpenRouterWithFallback(
   }
   throw lastError instanceof Error
     ? lastError
-    : new Error("Gagal memproses gambar dengan OpenRouter");
+    : new Error(FALLBACK_ERROR_MESSAGE);
 }
 
 async function callGeminiVision(
@@ -412,48 +454,53 @@ export async function scanReceiptWithGemini(
   base64Data: string,
   mimeType: string
 ): Promise<ScanResult> {
+  const groqKey = (process.env.GROQ_API_KEY ?? "").trim();
   const openrouterKey = (process.env.OPENROUTER_API_KEY ?? "").trim();
   const geminiKey = (process.env.GEMINI_API_KEY ?? "").trim();
 
-  if (!openrouterKey && !geminiKey) {
-    throw new Error("OPENROUTER_API_KEY atau GEMINI_API_KEY belum dikonfigurasi");
+  if (!groqKey && !openrouterKey && !geminiKey) {
+    throw new Error(
+      "GROQ_API_KEY, OPENROUTER_API_KEY, atau GEMINI_API_KEY belum dikonfigurasi"
+    );
   }
 
   const prompt = buildOcrPrompt();
-  let rawText: string | null = null;
   let sawBusy = false;
-  let lastError: unknown = null;
+
+  if (groqKey) {
+    try {
+      const rawText = await callGroqVision(groqKey, base64Data, mimeType, prompt);
+      return parseScanResult(rawText);
+    } catch (err) {
+      if (isBusyError(err)) sawBusy = true;
+    }
+  }
 
   if (openrouterKey) {
     try {
-      rawText = await callOpenRouterWithFallback(
+      const rawText = await callOpenRouterWithFallback(
         openrouterKey,
         base64Data,
         mimeType,
         prompt
       );
+      return parseScanResult(rawText);
     } catch (err) {
-      lastError = err;
       if (isBusyError(err)) sawBusy = true;
-      if (!geminiKey) {
-        if (sawBusy) throw new Error(BUSY_ERROR_MESSAGE);
-        throw err;
-      }
     }
   }
 
-  if (!rawText && geminiKey) {
+  if (geminiKey) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        rawText = await callGeminiVision(
+        const rawText = await callGeminiVision(
           geminiKey,
           base64Data,
           mimeType,
           prompt
         );
-        break;
+        return parseScanResult(rawText);
       } catch (err) {
-        lastError = err;
         if (isBusyError(err)) {
           sawBusy = true;
           if (attempt === 0) {
@@ -466,12 +513,5 @@ export async function scanReceiptWithGemini(
     }
   }
 
-  if (!rawText) {
-    if (sawBusy) throw new Error(BUSY_ERROR_MESSAGE);
-    throw lastError instanceof Error
-      ? lastError
-      : new Error("Gagal memproses gambar");
-  }
-
-  return parseScanResult(rawText);
+  throw new Error(sawBusy ? BUSY_ERROR_MESSAGE : FALLBACK_ERROR_MESSAGE);
 }
