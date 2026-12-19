@@ -212,13 +212,48 @@ function parseScanResult(rawText: string): ScanResult {
   };
 }
 
+const BUSY_STATUSES = new Set([429, 503]);
+const RETRY_DELAY_MS = 1500;
+const BUSY_ERROR_MESSAGE =
+  "Server AI gratis sedang penuh. Silakan tunggu 15–30 detik lalu klik Scan lagi.";
+const FALLBACK_OPENROUTER_MODELS = [
+  "openrouter/free",
+  "qwen/qwen2.5-vl-72b-instruct:free",
+  "meta-llama/llama-3.2-11b-vision-instruct:free",
+];
+
+class ProviderHttpError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isBusyError(err: unknown): boolean {
+  return err instanceof ProviderHttpError && BUSY_STATUSES.has(err.status);
+}
+
+function getOpenRouterModels(): string[] {
+  const primary = (process.env.OPENROUTER_MODEL ?? "").trim();
+  const list = primary
+    ? [primary, ...FALLBACK_OPENROUTER_MODELS]
+    : [...FALLBACK_OPENROUTER_MODELS];
+  return Array.from(new Set(list));
+}
+
 async function callOpenRouterVision(
   apiKey: string,
+  model: string,
   base64Data: string,
   mimeType: string,
   prompt: string
 ): Promise<string> {
-  const model = (process.env.OPENROUTER_MODEL ?? "").trim() || "openrouter/free";
   const imageUrl = `data:${mimeType || "image/jpeg"};base64,${base64Data}`;
 
   const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
@@ -243,11 +278,20 @@ async function callOpenRouterVision(
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`OpenRouter API error (${res.status}): ${errText}`);
+    throw new ProviderHttpError(
+      res.status,
+      BUSY_STATUSES.has(res.status)
+        ? BUSY_ERROR_MESSAGE
+        : `OpenRouter API error (${res.status})`
+    );
   }
 
   const payload = await res.json();
+  const payloadErrCode = Number(payload?.error?.code);
+  if (BUSY_STATUSES.has(payloadErrCode)) {
+    throw new ProviderHttpError(payloadErrCode, BUSY_ERROR_MESSAGE);
+  }
+
   const content = payload?.choices?.[0]?.message?.content;
   const rawText = Array.isArray(content)
     ? content.map((p: { text?: string }) => p?.text ?? "").join("\n")
@@ -259,6 +303,57 @@ async function callOpenRouterVision(
     throw new Error("Respon OpenRouter kosong");
   }
   return rawText;
+}
+
+async function callOpenRouterWithFallback(
+  apiKey: string,
+  base64Data: string,
+  mimeType: string,
+  prompt: string
+): Promise<string> {
+  const models = getOpenRouterModels();
+  let lastError: unknown = null;
+  let sawBusy = false;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const maxAttempts = i === 0 ? 2 : 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await callOpenRouterVision(
+          apiKey,
+          model,
+          base64Data,
+          mimeType,
+          prompt
+        );
+      } catch (err) {
+        lastError = err;
+        if (isBusyError(err)) {
+          sawBusy = true;
+          if (attempt + 1 < maxAttempts || i + 1 < models.length) {
+            await sleep(RETRY_DELAY_MS);
+          }
+          continue;
+        }
+        if (
+          err instanceof ProviderHttpError &&
+          (err.status === 400 || err.status === 404 || err.status >= 500)
+        ) {
+          break;
+        }
+        throw err;
+      }
+    }
+  }
+
+  if (sawBusy) {
+    throw new ProviderHttpError(429, BUSY_ERROR_MESSAGE);
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Gagal memproses gambar dengan OpenRouter");
 }
 
 async function callGeminiVision(
@@ -295,8 +390,12 @@ async function callGeminiVision(
   );
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Gemini API error (${res.status}): ${errText}`);
+    throw new ProviderHttpError(
+      res.status,
+      BUSY_STATUSES.has(res.status)
+        ? BUSY_ERROR_MESSAGE
+        : `Gemini API error (${res.status})`
+    );
   }
 
   const payload = await res.json();
@@ -321,9 +420,58 @@ export async function scanReceiptWithGemini(
   }
 
   const prompt = buildOcrPrompt();
-  const rawText = openrouterKey
-    ? await callOpenRouterVision(openrouterKey, base64Data, mimeType, prompt)
-    : await callGeminiVision(geminiKey, base64Data, mimeType, prompt);
+  let rawText: string | null = null;
+  let sawBusy = false;
+  let lastError: unknown = null;
+
+  if (openrouterKey) {
+    try {
+      rawText = await callOpenRouterWithFallback(
+        openrouterKey,
+        base64Data,
+        mimeType,
+        prompt
+      );
+    } catch (err) {
+      lastError = err;
+      if (isBusyError(err)) sawBusy = true;
+      if (!geminiKey) {
+        if (sawBusy) throw new Error(BUSY_ERROR_MESSAGE);
+        throw err;
+      }
+    }
+  }
+
+  if (!rawText && geminiKey) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        rawText = await callGeminiVision(
+          geminiKey,
+          base64Data,
+          mimeType,
+          prompt
+        );
+        break;
+      } catch (err) {
+        lastError = err;
+        if (isBusyError(err)) {
+          sawBusy = true;
+          if (attempt === 0) {
+            await sleep(RETRY_DELAY_MS);
+            continue;
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  if (!rawText) {
+    if (sawBusy) throw new Error(BUSY_ERROR_MESSAGE);
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Gagal memproses gambar");
+  }
 
   return parseScanResult(rawText);
 }

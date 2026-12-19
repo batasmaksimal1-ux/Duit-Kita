@@ -24,6 +24,67 @@ const KATEGORI_OPTIONS = [
   "Tarik Tunai",
 ];
 
+const BUSY_ERROR_MESSAGE =
+  "Server AI gratis sedang penuh. Silakan tunggu 15–30 detik lalu klik Scan lagi.";
+
+async function compressReceiptImage(file: File): Promise<File> {
+  if (!file.type.startsWith("image/")) return file;
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Gagal memuat gambar"));
+      image.src = objectUrl;
+    });
+
+    const maxWidth = 1280;
+    const scale =
+      img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.8)
+    );
+    if (!blob) return file;
+
+    const baseName = file.name.replace(/\.[^.]+$/, "") || "struk";
+    return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+  } catch {
+    return file;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function formatScanError(message: string, status?: number): string {
+  const trimmed = message.trim();
+  if (
+    status === 429 ||
+    status === 503 ||
+    /\b(429|503)\b/.test(trimmed) ||
+    trimmed === BUSY_ERROR_MESSAGE
+  ) {
+    return BUSY_ERROR_MESSAGE;
+  }
+  if (!trimmed || trimmed.startsWith("{") || trimmed.includes('{"error"')) {
+    return "Gagal memindai gambar. Silakan coba lagi.";
+  }
+  return trimmed;
+}
+
 interface ScanReceiptCardProps {
   onSave: (payload: {
     tanggal: string;
@@ -78,19 +139,25 @@ export function ScanReceiptCard({ onSave }: ScanReceiptCardProps) {
     setScanning(true);
 
     try {
+      const uploadFile = await compressReceiptImage(file);
       const formData = new FormData();
-      formData.append("file", file);
+      formData.append("file", uploadFile);
       const res = await fetch("/api/scan", { method: "POST", body: formData });
-      const data = (await res.json()) as ScanResult & { error?: string };
+      const data = (await res.json().catch(() => ({}))) as Partial<ScanResult> & {
+        error?: string;
+      };
       if (!res.ok) {
-        throw new Error(data.error || "Gagal memindai gambar");
+        throw new Error(formatScanError(data.error ?? "", res.status));
       }
-      setDraft(data);
-      setNominalText(data.nominal > 0 ? formatIDR(data.nominal) : "");
-      setAdminText(data.biaya_admin > 0 ? formatIDR(data.biaya_admin) : "0");
+      const result = data as ScanResult;
+      setDraft(result);
+      setNominalText(result.nominal > 0 ? formatIDR(result.nominal) : "");
+      setAdminText(result.biaya_admin > 0 ? formatIDR(result.biaya_admin) : "0");
     } catch (err) {
       setDraft(null);
-      setError(err instanceof Error ? err.message : "Gagal memindai gambar");
+      setError(
+        formatScanError(err instanceof Error ? err.message : "")
+      );
     } finally {
       setScanning(false);
       if (fileRef.current) fileRef.current.value = "";
